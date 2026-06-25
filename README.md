@@ -17,6 +17,13 @@ make run          # uvicorn на localhost:8000
 make test         # тесты
 ```
 
+Фоновые процессы (запускаются отдельно, обычно по cron):
+
+```bash
+make ingest       # один проход: забрать цены из магазинов, записать в историю, проверить алерты
+make relay        # отправить накопившиеся уведомления из outbox (--once для одного прохода)
+```
+
 Конфиг через `.env` (см. `.env.example`). Документация: `http://localhost:8000/docs`.
 
 ## Архитектура
@@ -60,9 +67,15 @@ infrastructure (SQLAlchemy, httpx, NBU)  реализует Protocols applicatio
 Чтобы список сортировался по тренду в SQL без N+1 на миллионах товаров, метрики материализуются в
 таблицу `daily_product_metrics` (раз в день при ингесте).
 
-**Уведомления без dual-write.** Создание подписки и событие в `outbox_messages` пишутся в одной
-транзакции (transactional outbox). Отдельный relay рассылает письма и помечает `processed_at`.
-Идемпотентность подписки — UNIQUE на (user, product, original_currency, original_amount).
+**Уведомления без dual-write.** Поток: ингест (`scripts/run_ingestion.py`) забирает цены, пишет в
+историю и для каждого товара сравнивает лучшую цену дня с порогами активных подписок через доменный
+`AlertSubscription.evaluate`. При срабатывании смена статуса подписки и событие `AlertTriggered`
+пишутся в `outbox_messages` в одной транзакции (transactional outbox, без dual-write). Relay
+(`scripts/outbox_relay.py`) забирает события через `FOR UPDATE SKIP LOCKED`, резолвит email по
+`user_id`, отправляет письмо (`EmailSender`, по умолчанию логирующий; SMTP-адаптер подставляется без
+изменения вызовов) и помечает `processed_at`; poison-сообщения уходят в dead-letter после
+`MAX_ATTEMPTS`. Идемпотентность подписки — UNIQUE на (user, product, original_currency,
+original_amount); идемпотентность события — `dedup_key`.
 
 **История на миллионы товаров.** `price_history` спроектирована под RANGE-партиционирование по месяцам
 (`captured_at`); ретеншн — это DROP старых партиций (конфигурируемый, не переписывание запросов).

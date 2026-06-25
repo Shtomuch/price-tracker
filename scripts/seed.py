@@ -19,6 +19,7 @@ from app.infrastructure.models import (
     ProductRow,
     StoreProductRow,
     StoreRow,
+    UserRow,
 )
 from app.infrastructure.stores.dummyjson import DummyJsonProvider
 from app.infrastructure.stores.fakestore import FakeStoreProvider
@@ -45,6 +46,7 @@ async def main() -> None:
 
     async with sessionmaker() as session:
         await _clear(session)
+        await _seed_users(session)
         store_ids = await _seed_stores(session, providers)
         sp_map = await _seed_products(session, catalogs, store_ids)
         await session.flush()
@@ -63,8 +65,15 @@ async def _clear(session) -> None:
         StoreProductRow,
         ProductRow,
         StoreRow,
+        UserRow,
     ):
         await session.execute(delete(model))
+
+
+async def _seed_users(session) -> None:
+    for uid, email in ((1, "user1@example.com"), (7, "denys@example.com")):
+        session.add(UserRow(id=uid, email=email))
+    await session.flush()
 
 
 async def _seed_stores(session, providers) -> dict[str, int]:
@@ -98,10 +107,11 @@ async def _seed_products(session, catalogs, store_ids) -> dict[int, list[int]]:
             session.add(sp)
             await session.flush()
             sp_map[product.id] = [sp.id]
-            # Half the products are also carried by the other store at a
-            # slightly different price, to exercise multi-store ranges.
-            if _RNG.random() < 0.5:
-                other = "fakestore" if store_code == "dummyjson" else "dummyjson"
+            # Half the products are also carried by another store, to exercise
+            # multi-store ranges. Pick from the actual store set, not a hardcoded pair.
+            others = [c for c in store_ids if c != store_code]
+            if others and _RNG.random() < 0.5:
+                other = _RNG.choice(others)
                 sp2 = StoreProductRow(
                     product_id=product.id,
                     store_id=store_ids[other],

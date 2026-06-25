@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,7 @@ from app.infrastructure.models import (
     ProductRow,
     StoreProductRow,
     StoreRow,
+    UserRow,
 )
 
 
@@ -27,9 +28,16 @@ def _usd(amount: Decimal) -> Money:
     return Money.of(amount, USD)
 
 
+# Explicit semantic order for trend (DOWN < SAME < UP) via ordinal, so a future
+# enum rename can't silently break sorting on the raw string column.
+_TREND_ORDER = case(
+    {t.value: t.ordinal for t in PriceTrend},
+    value=DailyProductMetricRow.trend,
+)
+
 _SORT_COLUMNS = {
     SortField.PRICE: DailyProductMetricRow.price_min_usd,
-    SortField.TREND: DailyProductMetricRow.trend,
+    SortField.TREND: _TREND_ORDER,
     SortField.NAME: ProductRow.name,
 }
 
@@ -163,6 +171,41 @@ class SqlAlchemyPriceHistoryRepository:
             for day, avg in result.all()
         ]
 
+    async def record_price(
+        self, store_code: str, external_id: str, captured_at: date, price_usd: Decimal, source: str
+    ) -> int | None:
+        sp = await self._session.execute(
+            select(StoreProductRow.id, StoreProductRow.product_id)
+            .join(StoreRow, StoreRow.id == StoreProductRow.store_id)
+            .where(StoreRow.code == store_code, StoreProductRow.external_id == external_id)
+        )
+        match = sp.first()
+        if match is None:
+            return None
+        store_product_id, product_id = match
+        stmt = pg_insert(PriceHistoryRow).values(
+            store_product_id=store_product_id,
+            captured_at=captured_at,
+            price_usd=price_usd,
+            source=source,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[PriceHistoryRow.store_product_id, PriceHistoryRow.captured_at],
+            set_={"price_usd": price_usd, "source": source},
+        )
+        await self._session.execute(stmt)
+        await self._session.flush()  # so best_today sees this write in the same tx
+        return product_id
+
+    async def best_today(self, product_id: int, on: date) -> Money | None:
+        stmt = (
+            select(func.min(PriceHistoryRow.price_usd))
+            .join(StoreProductRow, StoreProductRow.id == PriceHistoryRow.store_product_id)
+            .where(StoreProductRow.product_id == product_id, PriceHistoryRow.captured_at == on)
+        )
+        best = await self._session.scalar(stmt)
+        return _usd(best) if best is not None else None
+
 
 class SqlAlchemyAlertRepository:
     def __init__(self, session: AsyncSession) -> None:
@@ -208,6 +251,33 @@ class SqlAlchemyAlertRepository:
         )
         row = await self._session.scalar(stmt)
         return _to_alert(row) if row is not None else None
+
+    async def active_for_product(self, product_id: int) -> list[AlertSubscription]:
+        stmt = select(AlertSubscriptionRow).where(
+            AlertSubscriptionRow.product_id == product_id,
+            AlertSubscriptionRow.status == SubscriptionStatus.ACTIVE.value,
+        )
+        rows = (await self._session.scalars(stmt)).all()
+        return [_to_alert(row) for row in rows]
+
+    async def update_status(self, subscription: AlertSubscription) -> None:
+        await self._session.execute(
+            update(AlertSubscriptionRow)
+            .where(AlertSubscriptionRow.id == subscription.id)
+            .values(
+                status=subscription.status.value,
+                last_triggered_at=subscription.last_triggered_at,
+            )
+        )
+
+
+class SqlAlchemyUserRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def email_for(self, user_id: int) -> str | None:
+        row = await self._session.get(UserRow, user_id)
+        return row.email if row is not None else None
 
 
 class SqlAlchemyOutboxPublisher:

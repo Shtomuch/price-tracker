@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -117,6 +118,12 @@ class AlertSubscriptionRow(Base):
 
 class DailyProductMetricRow(Base):
     __tablename__ = "daily_product_metrics"
+    # Indexes keyed by on_date first so the list page (WHERE on_date = latest
+    # ORDER BY price|trend LIMIT) is an index range scan, not a full sort.
+    __table_args__ = (
+        Index("ix_metrics_date_price", "on_date", "price_min_usd", "product_id"),
+        Index("ix_metrics_date_trend", "on_date", "trend", "product_id"),
+    )
 
     product_id: Mapped[int] = mapped_column(
         ForeignKey("products.id", ondelete="CASCADE"), primary_key=True
@@ -141,3 +148,11 @@ class OutboxMessageRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class UserRow(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

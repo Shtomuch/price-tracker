@@ -89,6 +89,12 @@ class PriceHistoryRepository(Protocol):
         self, product_id: int, date_from: date, date_to: date
     ) -> list[DailyAveragePrice]: ...
 
+    async def record_price(
+        self, store_code: str, external_id: str, captured_at: date, price_usd: Decimal, source: str
+    ) -> int | None: ...
+
+    async def best_today(self, product_id: int, on: date) -> Money | None: ...
+
 
 class AlertRepository(Protocol):
     async def upsert(
@@ -108,6 +114,10 @@ class AlertRepository(Protocol):
         original_currency: str,
         original_amount: Decimal,
     ) -> AlertSubscription | None: ...
+
+    async def active_for_product(self, product_id: int) -> list[AlertSubscription]: ...
+
+    async def update_status(self, subscription: AlertSubscription) -> None: ...
 
 
 class OutboxPublisher(Protocol):
@@ -129,3 +139,18 @@ class UnitOfWork(Protocol):
     async def commit(self) -> None: ...
 
     async def rollback(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class EmailMessage:
+    to: str
+    subject: str
+    body: str
+
+
+class EmailSender(Protocol):
+    async def send(self, message: EmailMessage) -> None: ...
+
+
+class UserRepository(Protocol):
+    async def email_for(self, user_id: int) -> str | None: ...

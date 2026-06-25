@@ -22,6 +22,10 @@ def build_uow() -> SqlAlchemyUnitOfWork:
     return SqlAlchemyUnitOfWork(_sessionmaker)
 
 
+def build_session():
+    return _sessionmaker()
+
+
 def build_converter() -> FxCurrencyConverter:
     provider = NbuExchangeRateProvider(
         _http, _settings.nbu_range_url, _settings.nbu_carry_forward_days
